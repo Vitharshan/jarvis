@@ -1,6 +1,7 @@
 package com.vitharshan.jarvis.ai
 
 import com.vitharshan.jarvis.core.Prefs
+import kotlinx.coroutines.delay
 import okhttp3.OkHttpClient
 import org.json.JSONArray
 import org.json.JSONObject
@@ -10,6 +11,68 @@ class GeminiBrain(private val http: OkHttpClient, private val prefs: Prefs) : Br
 
     // Some models reject thinkingConfig; we learn that once and stop sending it.
     private var sendThinking = true
+
+    // Model switching: when the chosen model is busy (503) or rate-limited (429), use the next one.
+    @Volatile private var available: List<String>? = null
+    @Volatile private var stickyModel: String? = null
+    @Volatile private var stickyUntil = 0L
+    /** Why the last request didn't use your chosen model, e.g. "gemini-3.8-flash busy (503)". */
+    @Volatile var lastSwitchNote: String? = null
+        private set
+
+    private suspend fun candidates(): List<String> {
+        val primary = prefs.geminiModel.trim()
+        val now = System.currentTimeMillis()
+        val list = mutableListOf<String>()
+        stickyModel?.takeIf { now < stickyUntil && it != primary }?.let { list += it }
+        list += primary
+        val avail = available ?: try {
+            listModels { true }.also { available = it }
+        } catch (e: Exception) {
+            null
+        }
+        for (m in FALLBACKS) {
+            if (m !in list && (avail == null || m in avail)) list += m
+        }
+        return list
+    }
+
+    private fun skippable(e: HttpError) = e.code == 503 || e.code == 429 || e.code == 500 || e.code == 404
+
+    /** Tries each model in turn until one answers. Returns (model used, response). */
+    private suspend fun generateAny(key: String, system: String, contents: JSONArray, decls: JSONArray): Pair<String, JSONObject> {
+        val primary = prefs.geminiModel.trim()
+        var last: HttpError? = null
+        var note: String? = null
+        for (m in candidates()) {
+            try {
+                val r = generate(m, key, system, contents, decls)
+                if (m == primary) {
+                    stickyModel = null
+                } else {
+                    stickyModel = m
+                    stickyUntil = System.currentTimeMillis() + 10 * 60_000L
+                }
+                lastSwitchNote = if (m == primary) null else (note ?: "$primary unavailable") + ", used $m"
+                return m to r
+            } catch (e: HttpError) {
+                if (!skippable(e)) throw e
+                if (m == primary) note = "$primary ${if (e.code == 429) "rate-limited" else "busy"} (${e.code})"
+                last = e
+            }
+        }
+        throw last ?: HttpError(503, "No Gemini model available")
+    }
+
+    /** Follow-up call inside one answer: same model, one patient retry if it's momentarily busy. */
+    private suspend fun generateSame(model: String, key: String, system: String, contents: JSONArray, decls: JSONArray): JSONObject =
+        try {
+            generate(model, key, system, contents, decls)
+        } catch (e: HttpError) {
+            if (e.code != 503 && e.code != 500 && e.code != 429) throw e
+            delay(1500)
+            generate(model, key, system, contents, decls)
+        }
 
     override suspend fun respond(system: String, history: List<Exchange>, userText: String, tools: ToolHost): String {
         val key = prefs.geminiKey.trim()
@@ -30,8 +93,13 @@ class GeminiBrain(private val http: OkHttpClient, private val prefs: Prefs) : Br
         }
 
         try {
+            var model: String? = null
             repeat(8) {
-                val resp = generate(key, system, contents, decls)
+                val resp = if (model == null) {
+                    val (m, r) = generateAny(key, system, contents, decls)
+                    model = m
+                    r
+                } else generateSame(model!!, key, system, contents, decls)
                 val cand = resp.optJSONArray("candidates")?.optJSONObject(0)
                     ?: throw BrainException("Google declined to answer that one, sir.")
                 val content = cand.optJSONObject("content")
@@ -72,7 +140,7 @@ class GeminiBrain(private val http: OkHttpClient, private val prefs: Prefs) : Br
         }
     }
 
-    private suspend fun generate(key: String, system: String, contents: JSONArray, decls: JSONArray): JSONObject {
+    private suspend fun generate(model: String, key: String, system: String, contents: JSONArray, decls: JSONArray): JSONObject {
         val gen = JSONObject().put("temperature", 0.7).put("maxOutputTokens", 4096)
         if (sendThinking) gen.put("thinkingConfig", JSONObject().put("thinkingLevel", "low"))
         val body = JSONObject()
@@ -80,7 +148,7 @@ class GeminiBrain(private val http: OkHttpClient, private val prefs: Prefs) : Br
             .put("contents", contents)
             .put("generationConfig", gen)
         if (decls.length() > 0) body.put("tools", JSONArray().put(JSONObject().put("functionDeclarations", decls)))
-        val url = "https://generativelanguage.googleapis.com/v1beta/models/${prefs.geminiModel.trim()}:generateContent"
+        val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"
         return try {
             http.postJson(url, body, mapOf("x-goog-api-key" to key))
         } catch (e: HttpError) {
@@ -92,12 +160,16 @@ class GeminiBrain(private val http: OkHttpClient, private val prefs: Prefs) : Br
         }
     }
 
-    /** Tiny request used by the connection test. Returns the model's reply text. */
-    suspend fun ping(): String {
+    /** Tiny request used by the connection test. Returns (model used, reply text). */
+    suspend fun ping(): Pair<String, String> {
         val key = prefs.geminiKey.trim()
         if (key.isEmpty()) throw BrainException("No Gemini key set.")
         val contents = JSONArray().put(textContent("user", "Reply with exactly one word: Ready"))
-        val resp = generate(key, "You are a test endpoint.", contents, JSONArray())
+        val (model, resp) = generateAny(key, "You are a test endpoint.", contents, JSONArray())
+        return model to replyText(resp)
+    }
+
+    private fun replyText(resp: JSONObject): String {
         val parts = resp.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
             ?: return "(empty reply)"
         val sb = StringBuilder()
@@ -115,8 +187,21 @@ class GeminiBrain(private val http: OkHttpClient, private val prefs: Prefs) : Br
             .put("contents", JSONArray().put(textContent("user",
                 "Search the web and answer briefly and factually (3-4 sentences max): $query")))
             .put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
-        val url = "https://generativelanguage.googleapis.com/v1beta/models/${prefs.geminiModel.trim()}:generateContent"
-        val resp = http.postJson(url, body, mapOf("x-goog-api-key" to key))
+        var resp: JSONObject? = null
+        var last: HttpError? = null
+        for (m in candidates()) {
+            try {
+                resp = http.postJson(
+                    "https://generativelanguage.googleapis.com/v1beta/models/$m:generateContent", body,
+                    mapOf("x-goog-api-key" to key)
+                )
+                break
+            } catch (e: HttpError) {
+                if (!skippable(e)) throw e
+                last = e
+            }
+        }
+        if (resp == null) throw last ?: HttpError(503, "busy")
         val parts = resp.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
             ?: return "No results."
         val sb = StringBuilder()
@@ -148,6 +233,12 @@ class GeminiBrain(private val http: OkHttpClient, private val prefs: Prefs) : Br
     }
 
     companion object {
+        /** Tried in this order when your chosen model is busy. Only ones your key can use are tried. */
+        val FALLBACKS = listOf(
+            "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite",
+            "gemini-3-flash-preview", "gemini-flash-latest", "gemini-flash-lite-latest"
+        )
+
         fun textContent(role: String, text: String): JSONObject =
             JSONObject().put("role", role).put("parts", JSONArray().put(JSONObject().put("text", text)))
     }

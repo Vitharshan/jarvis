@@ -111,6 +111,8 @@ fun friendlyError(e: Throwable, provider: String): BrainException = when {
         BrainException("$provider rejected the API key, sir. Please check it in my settings.", e)
     e is HttpError && e.code == 404 ->
         BrainException("$provider doesn't recognise the model name in my settings, sir.", e)
+    e is HttpError && e.code == 503 ->
+        BrainException("$provider's AI is very busy right now, sir. Please try again in a minute.", e)
     e is HttpError && e.code >= 500 ->
         BrainException("$provider's servers are having a moment, sir. Please try again shortly.", e)
     e is HttpError ->

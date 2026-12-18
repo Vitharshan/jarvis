@@ -214,7 +214,12 @@ class JarvisCore private constructor(val app: Context) {
                     out.appendLine("✘ Gemini key: ${com.vitharshan.jarvis.ai.technical(e)}")
                 }
                 try {
-                    out.appendLine("✔ Gemini brain (${prefs.geminiModel}): \"${gemini.ping().take(40)}\"")
+                    val (used, said) = gemini.ping()
+                    if (used == prefs.geminiModel.trim()) {
+                        out.appendLine("✔ Gemini brain ($used): \"${said.take(40)}\"")
+                    } else {
+                        out.appendLine("✔ Gemini brain: ${gemini.lastSwitchNote ?: "switched to $used"}. Replied \"${said.take(30)}\". Jarvis switches automatically when a model is busy.")
+                    }
                 } catch (e: Exception) {
                     out.appendLine("✘ Gemini brain (${prefs.geminiModel}): ${com.vitharshan.jarvis.ai.technical(e)}")
                 }

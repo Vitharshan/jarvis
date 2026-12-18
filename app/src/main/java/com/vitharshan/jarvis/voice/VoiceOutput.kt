@@ -113,18 +113,20 @@ class VoiceOutput(private val ctx: Context, private val prefs: Prefs, private va
         val out = cacheFile(text)
         if (out.exists() && out.length() > 100) return@withContext out
         try {
-            val url = "https://generativelanguage.googleapis.com/v1beta/models/${prefs.geminiTtsModel.trim()}:generateContent"
-            val headers = mapOf("x-goog-api-key" to key)
-            val resp = when (prefs.ttsFormat) {
-                "classic" -> http.postJson(url, classicBody(text), headers)
-                "new" -> http.postJson(url, newBody(text), headers)
-                else -> try {
-                    http.postJson(url, newBody(text), headers).also { prefs.ttsFormat = "new" }
+            // Try your chosen voice model, then the lighter one if it's busy or rate-limited.
+            val models = listOf(prefs.geminiTtsModel.trim(), "gemini-3.8-flash-lite-tts", "gemini-3.1-flash-tts-preview").distinct()
+            var resp: JSONObject? = null
+            var lastErr: HttpError? = null
+            for (m in models) {
+                try {
+                    resp = requestTts(m, key, text)
+                    break
                 } catch (e: HttpError) {
-                    if (e.code != 400) throw e
-                    http.postJson(url, classicBody(text), headers).also { prefs.ttsFormat = "classic" }
+                    if (e.code != 503 && e.code != 429 && e.code != 500 && e.code != 404) throw e
+                    lastErr = e
                 }
             }
+            if (resp == null) throw lastErr ?: HttpError(503, "busy")
             val inline = findInlineData(resp)
             if (inline == null) {
                 lastError = "No audio in reply: " + resp.toString().take(200)
@@ -142,6 +144,21 @@ class VoiceOutput(private val ctx: Context, private val prefs: Prefs, private va
             Log.w(TAG, "Gemini voice failed: ${e.message}")
             lastError = com.vitharshan.jarvis.ai.technical(e)
             null
+        }
+    }
+
+    private suspend fun requestTts(model: String, key: String, text: String): JSONObject {
+        val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"
+        val headers = mapOf("x-goog-api-key" to key)
+        return when (prefs.ttsFormat) {
+            "classic" -> http.postJson(url, classicBody(text), headers)
+            "new" -> http.postJson(url, newBody(text), headers)
+            else -> try {
+                http.postJson(url, newBody(text), headers).also { prefs.ttsFormat = "new" }
+            } catch (e: HttpError) {
+                if (e.code != 400) throw e
+                http.postJson(url, classicBody(text), headers).also { prefs.ttsFormat = "classic" }
+            }
         }
     }
 
