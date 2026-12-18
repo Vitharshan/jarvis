@@ -1,0 +1,76 @@
+name: Build Jarvis
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+
+      - name: Download "Hey Jarvis" wake word models (openWakeWord, Apache-2.0)
+        run: |
+          mkdir -p app/src/main/assets/wakeword
+          base=https://github.com/dscripka/openWakeWord/releases/download/v0.5.1
+          curl -fsSL -o app/src/main/assets/wakeword/melspectrogram.onnx  "$base/melspectrogram.onnx"
+          curl -fsSL -o app/src/main/assets/wakeword/embedding_model.onnx "$base/embedding_model.onnx"
+          curl -fsSL -o app/src/main/assets/wakeword/hey_jarvis.onnx      "$base/hey_jarvis_v0.1.onnx"
+          ls -la app/src/main/assets/wakeword
+
+      - name: Reuse the same signing key between builds (so updates install over the old app)
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: jarvis-signing-key-v1
+
+      - name: Prepare signing key (optional repository secrets)
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/jarvis.jks"
+            echo "JARVIS_KEYSTORE=$RUNNER_TEMP/jarvis.jks" >> "$GITHUB_ENV"
+          else
+            echo "No KEYSTORE_B64 secret; signing with the cached build key."
+          fi
+
+      - name: Build phone and watch APKs
+        env:
+          JARVIS_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: gradle :app:assembleRelease :wear:assembleRelease --stacktrace
+
+      - name: Collect APKs
+        run: |
+          mkdir -p out
+          cp app/build/outputs/apk/release/app-release.apk  out/Jarvis-phone.apk
+          cp wear/build/outputs/apk/release/wear-release.apk out/Jarvis-watch.apk
+          ls -la out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jarvis-apks
+          path: out/*.apk
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Jarvis build ${{ github.run_number }}
+          body: "Install Jarvis-phone.apk on the phone and Jarvis-watch.apk on the Galaxy Watch."
+          files: out/*.apk
+          make_latest: true

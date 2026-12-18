@@ -1,0 +1,5 @@
+<resources>
+    <color name="hud_bg">#FF02070B</color>
+    <color name="hud_cyan">#FF2FE6FF</color>
+    <color name="icon_bg">#FF02080C</color>
+</resources>
