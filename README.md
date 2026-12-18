@@ -65,4 +65,4 @@ The wake word models come from [openWakeWord](https://github.com/dscripka/openWa
 - Wake word: openWakeWord "hey jarvis" model (Apache-2.0), run with ONNX Runtime
 - Weather: [Open-Meteo](https://open-meteo.com) (CC BY 4.0)
 - Fonts: Rajdhani and Orbitron (SIL Open Font License)
-- No keys are stored in this repository. You paste API keys into the app on your phone. The app signing key is created by GitHub Actions and kept in its build cache, so new builds install over old ones. For a permanent key, add `KEYSTORE_B64` (base64 of a .jks file) and `KEYSTORE_PASSWORD` (alias `jarvis`) as repository secrets.
+- No keys are stored in this repository. You paste API keys into the app on your phone. The app signing key is created by GitHub Actions and kept in its build cache (refreshed every 5 days), so new builds install over old ones. For a permanent key, add `KEYSTORE_B64` (base64 of a .jks file) and `KEYSTORE_PASSWORD` (alias `jarvis`) as repository secrets.

@@ -8,3 +8,4 @@ app/src/main/assets/wakeword/*.onnx
 keystore/
 *.jks
 *.keystore
+.signing/

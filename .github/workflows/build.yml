@@ -4,12 +4,24 @@ on:
   push:
     branches: [ main ]
   workflow_dispatch:
+  schedule:
+    - cron: '17 3 */5 * *'   # every 5 days: touch the cached signing key so GitHub never deletes it
 
 permissions:
   contents: write
 
 jobs:
+  keep-signing-key:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/cache/restore@v4
+        with:
+          path: .signing
+          key: jarvis-signing-key-v2
+
   build:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -32,26 +44,35 @@ jobs:
           curl -fsSL -o app/src/main/assets/wakeword/hey_jarvis.onnx      "$base/hey_jarvis_v0.1.onnx"
           ls -la app/src/main/assets/wakeword
 
-      - name: Reuse the same signing key between builds (so updates install over the old app)
+      - name: Signing key, kept between builds so updates install over the old app
         uses: actions/cache@v4
         with:
-          path: ~/.android/debug.keystore
-          key: jarvis-signing-key-v1
+          path: .signing
+          key: jarvis-signing-key-v2
 
-      - name: Prepare signing key (optional repository secrets)
+      - name: Prepare signing key
         env:
           KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
         run: |
           if [ -n "$KEYSTORE_B64" ]; then
             echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/jarvis.jks"
             echo "JARVIS_KEYSTORE=$RUNNER_TEMP/jarvis.jks" >> "$GITHUB_ENV"
+            echo "JARVIS_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
           else
-            echo "No KEYSTORE_B64 secret; signing with the cached build key."
+            mkdir -p .signing
+            if [ ! -f .signing/jarvis.jks ]; then
+              echo "Creating a new signing key (first build)"
+              keytool -genkeypair -keystore .signing/jarvis.jks -storepass jarvis-ci -keypass jarvis-ci \
+                -alias jarvis -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Jarvis Personal, C=LK"
+            else
+              echo "Reusing the cached signing key"
+            fi
+            echo "JARVIS_KEYSTORE=$PWD/.signing/jarvis.jks" >> "$GITHUB_ENV"
+            echo "JARVIS_KEYSTORE_PASSWORD=jarvis-ci" >> "$GITHUB_ENV"
           fi
 
       - name: Build phone and watch APKs
-        env:
-          JARVIS_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
         run: gradle :app:assembleRelease :wear:assembleRelease --stacktrace
 
       - name: Collect APKs
