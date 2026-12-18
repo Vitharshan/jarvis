@@ -38,6 +38,7 @@ import kotlin.coroutines.resume
 class VoiceOutput(private val ctx: Context, private val prefs: Prefs, private val http: OkHttpClient) {
 
     val speaking = MutableStateFlow(false)
+    @Volatile var lastError: String? = null
     private val audio = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val lock = Mutex()
     private var player: MediaPlayer? = null
@@ -124,16 +125,22 @@ class VoiceOutput(private val ctx: Context, private val prefs: Prefs, private va
                     http.postJson(url, classicBody(text), headers).also { prefs.ttsFormat = "classic" }
                 }
             }
-            val inline = findInlineData(resp) ?: return@withContext null
+            val inline = findInlineData(resp)
+            if (inline == null) {
+                lastError = "No audio in reply: " + resp.toString().take(200)
+                return@withContext null
+            }
             val bytes = Base64.decode(inline.optString("data"), Base64.DEFAULT)
             val mime = inline.optString("mimeType").lowercase()
             val wav = if (mime.contains("wav") || isRiff(bytes)) bytes
             else pcmToWav(bytes, Regex("rate=(\\d+)").find(mime)?.groupValues?.get(1)?.toIntOrNull() ?: 24000)
             out.writeBytes(wav)
             trimCache()
+            lastError = null
             out
         } catch (e: Exception) {
             Log.w(TAG, "Gemini voice failed: ${e.message}")
+            lastError = com.vitharshan.jarvis.ai.technical(e)
             null
         }
     }

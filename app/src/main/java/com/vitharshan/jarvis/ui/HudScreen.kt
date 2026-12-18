@@ -246,12 +246,16 @@ private fun Transcript(lines: List<Line>, modifier: Modifier) {
             items(lines) { l ->
                 Row {
                     Text(
-                        if (l.fromUser) "YOU  " else "JARVIS  ",
+                        when { l.system -> "SYS  "; l.fromUser -> "YOU  "; else -> "JARVIS  " },
                         fontFamily = Orbitron, fontSize = 9.sp, letterSpacing = 1.sp,
-                        color = if (l.fromUser) Hud.TextDim else Hud.Cyan,
+                        color = when { l.system -> Hud.Amber; l.fromUser -> Hud.TextDim; else -> Hud.Cyan },
                         modifier = Modifier.width(62.dp).padding(top = 4.dp)
                     )
-                    Text(l.text, color = if (l.fromUser) Hud.TextDim else Hud.Text, fontSize = 15.sp)
+                    Text(
+                        l.text,
+                        color = when { l.system -> Hud.Amber; l.fromUser -> Hud.TextDim; else -> Hud.Text },
+                        fontSize = if (l.system) 13.sp else 15.sp
+                    )
                 }
             }
         }

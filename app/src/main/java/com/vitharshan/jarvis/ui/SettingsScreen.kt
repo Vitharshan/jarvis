@@ -115,6 +115,20 @@ fun SettingsScreen(
                 Toggle("Live web search", "Uses Claude's built-in web search.", p.webSearch) { p.webSearch = it }
             }
 
+            var testResult by remember { mutableStateOf("") }
+            HudButton(if (testResult == "Testing…") "Testing…" else "Test connection") {
+                if (testResult != "Testing…") {
+                    testResult = "Testing…"
+                    scope.launch { testResult = core.connectionTest() }
+                }
+            }
+            if (testResult.isNotEmpty() && testResult != "Testing…") {
+                Text(
+                    testResult, color = Hud.Text, fontSize = 14.sp,
+                    modifier = Modifier.fillMaxWidth().hudFrame(corner = 6.dp).padding(12.dp)
+                )
+            }
+
             // ------------------------------------------------ Voice
             Section("VOICE")
             var engine by remember { mutableStateOf(p.voiceEngine) }

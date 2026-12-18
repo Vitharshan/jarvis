@@ -39,7 +39,12 @@ import kotlin.math.roundToInt
 
 enum class JState { IDLE, LISTENING, THINKING, SPEAKING }
 
-data class Line(val fromUser: Boolean, val text: String, val time: Long = System.currentTimeMillis())
+data class Line(
+    val fromUser: Boolean,
+    val text: String,
+    val time: Long = System.currentTimeMillis(),
+    val system: Boolean = false,      // diagnostic note: shown, never spoken
+)
 
 /** The heart of Jarvis: listens, thinks, speaks, and keeps track of the conversation. */
 class JarvisCore private constructor(val app: Context) {
@@ -71,6 +76,7 @@ class JarvisCore private constructor(val app: Context) {
     private var pauseDepth = 0
 
     private val history = ArrayDeque<Exchange>()
+    @Volatile private var pendingDetail: String? = null
     private var lastTalk = 0L
     private val convo = Mutex()
 
@@ -111,6 +117,7 @@ class JarvisCore private constructor(val app: Context) {
                 addLine(true, heard)
                 val reply = think(heard) ?: break
                 addLine(false, reply)
+                flushDetail()
                 state.value = JState.SPEAKING
                 voice.speak(reply)
                 if (!(prefs.followUp && reply.trim().endsWith("?"))) break
@@ -128,6 +135,7 @@ class JarvisCore private constructor(val app: Context) {
         addLine(true, text)
         val reply = convo.withLock { think(text) } ?: "Very well, ${h()}."
         addLine(false, reply)
+        flushDetail()
         if (speakAloud) say(reply)
         state.value = JState.IDLE
         return reply
@@ -168,10 +176,58 @@ class JarvisCore private constructor(val app: Context) {
             while (history.size > 8) history.removeFirst()
             reply
         } catch (e: BrainException) {
+            pendingDetail = e.detail
             e.spoken
         } catch (e: Exception) {
-            friendlyError(e, "the AI service").spoken
+            val f = friendlyError(e, "the AI service")
+            pendingDetail = f.detail
+            f.spoken
         }
+    }
+
+    private fun flushDetail() {
+        val d = pendingDetail ?: return
+        pendingDetail = null
+        lines.value = (lines.value + Line(false, "Details: $d", system = true)).takeLast(40)
+    }
+
+    /** Checks each online service step by step and reports exactly what fails. */
+    suspend fun connectionTest(): String {
+        val out = StringBuilder()
+        try {
+            val w = weather.fetch(prefs.homeLat.toDouble(), prefs.homeLon.toDouble(), prefs.homeCity)
+            out.appendLine("✔ Internet (weather): OK, ${w.tempC.roundToInt()}°C in ${w.place}")
+        } catch (e: Exception) {
+            out.appendLine("✘ Internet (weather): ${com.vitharshan.jarvis.ai.technical(e)}")
+        }
+        if (prefs.brain == "gemini") {
+            if (prefs.geminiKey.isBlank()) {
+                out.appendLine("✘ Gemini: no key saved")
+            } else {
+                try {
+                    val models = gemini.listModels { true }
+                    out.appendLine("✔ Gemini key: OK (${models.size} models)")
+                    if (models.isNotEmpty() && prefs.geminiModel !in models) {
+                        out.appendLine("⚠ Model '${prefs.geminiModel}' isn't in your list. Tap LIST next to Gemini model and pick a Flash model.")
+                    }
+                } catch (e: Exception) {
+                    out.appendLine("✘ Gemini key: ${com.vitharshan.jarvis.ai.technical(e)}")
+                }
+                try {
+                    out.appendLine("✔ Gemini brain (${prefs.geminiModel}): \"${gemini.ping().take(40)}\"")
+                } catch (e: Exception) {
+                    out.appendLine("✘ Gemini brain (${prefs.geminiModel}): ${com.vitharshan.jarvis.ai.technical(e)}")
+                }
+                if (prefs.voiceEngine == "gemini") {
+                    val f = voice.synthesize("Connection test " + System.currentTimeMillis() % 1000)
+                    if (f != null) out.appendLine("✔ Gemini voice (${prefs.geminiTtsModel}): OK")
+                    else out.appendLine("✘ Gemini voice (${prefs.geminiTtsModel}): ${voice.lastError ?: "unknown"}")
+                }
+            }
+        } else {
+            out.appendLine(if (prefs.anthropicKey.isBlank()) "✘ Claude: no key saved" else "• Claude: key saved (ask Jarvis something to test)")
+        }
+        return out.toString().trim()
     }
 
     /** Speaks with the wake word paused so Jarvis doesn't hear himself. */

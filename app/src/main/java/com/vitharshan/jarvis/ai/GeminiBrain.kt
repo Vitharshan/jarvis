@@ -92,6 +92,22 @@ class GeminiBrain(private val http: OkHttpClient, private val prefs: Prefs) : Br
         }
     }
 
+    /** Tiny request used by the connection test. Returns the model's reply text. */
+    suspend fun ping(): String {
+        val key = prefs.geminiKey.trim()
+        if (key.isEmpty()) throw BrainException("No Gemini key set.")
+        val contents = JSONArray().put(textContent("user", "Reply with exactly one word: Ready"))
+        val resp = generate(key, "You are a test endpoint.", contents, JSONArray())
+        val parts = resp.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
+            ?: return "(empty reply)"
+        val sb = StringBuilder()
+        for (i in 0 until parts.length()) {
+            val pt = parts.getJSONObject(i)
+            if (pt.has("text") && !pt.optBoolean("thought", false)) sb.append(pt.getString("text"))
+        }
+        return sb.toString().trim().ifEmpty { "(empty reply)" }
+    }
+
     /** One-off question answered with Google Search grounding (needs billing on the key). */
     suspend fun searchWeb(query: String): String {
         val key = prefs.geminiKey.trim()

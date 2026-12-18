@@ -6,12 +6,18 @@ import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
+import kotlinx.coroutines.delay
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import org.json.JSONObject
 import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.ConnectException
+import java.net.UnknownHostException
+import javax.net.ssl.SSLException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -31,7 +37,17 @@ interface Brain {
 }
 
 /** An API error with a message Jarvis can say out loud. */
-class BrainException(val spoken: String, cause: Throwable? = null) : Exception(spoken, cause)
+class BrainException(val spoken: String, cause: Throwable? = null) : Exception(spoken, cause) {
+    /** Technical reason, shown on screen (not spoken) to help fix problems. */
+    val detail: String? = cause?.let { technical(it) }
+}
+
+fun technical(e: Throwable): String {
+    val base = if (e is HttpError) "HTTP ${e.code}: ${errorMessage(e.body).take(200)}"
+    else "${e.javaClass.simpleName}: ${e.message ?: ""}".take(200)
+    val c = e.cause
+    return if (c != null && c !== e && e !is HttpError) "$base (${c.javaClass.simpleName}: ${c.message ?: ""})".take(260) else base
+}
 
 class HttpError(val code: Int, val body: String) : IOException("HTTP $code: ${body.take(300)}")
 
@@ -41,19 +57,32 @@ private val JSON_TYPE = "application/json; charset=utf-8".toMediaType()
 suspend fun OkHttpClient.postJson(url: String, body: JSONObject, headers: Map<String, String>): JSONObject =
     withContext(Dispatchers.IO) {
         val req = Request.Builder().url(url).post(body.toString().toRequestBody(JSON_TYPE)).apply {
-            headers.forEach { (k, v) -> header(k, v) }
+            headers.forEach { (k, v) -> header(k, v.trim()) }
         }.build()
-        val text = awaitBody(newCall(req))
-        JSONObject(text)
+        JSONObject(withRetry(req))
     }
 
 suspend fun OkHttpClient.getJson(url: String, headers: Map<String, String> = emptyMap()): JSONObject =
     withContext(Dispatchers.IO) {
         val req = Request.Builder().url(url).get().apply {
-            headers.forEach { (k, v) -> header(k, v) }
+            headers.forEach { (k, v) -> header(k, v.trim()) }
         }.build()
-        JSONObject(awaitBody(newCall(req)))
+        JSONObject(withRetry(req))
     }
+
+/**
+ * Sends the request; if the connection itself fails (not an HTTP error), waits a moment and
+ * tries once more over plain HTTP/1.1, which gets through some networks that break HTTP/2.
+ */
+private suspend fun OkHttpClient.withRetry(req: Request): String = try {
+    awaitBody(newCall(req))
+} catch (e: HttpError) {
+    throw e
+} catch (e: IOException) {
+    delay(1200)
+    val h1 = newBuilder().protocols(listOf(Protocol.HTTP_1_1)).retryOnConnectionFailure(true).build()
+    awaitBody(h1.newCall(req))
+}
 
 private suspend fun awaitBody(call: Call): String = suspendCancellableCoroutine { cont ->
     cont.invokeOnCancellation { call.cancel() }
@@ -86,8 +115,16 @@ fun friendlyError(e: Throwable, provider: String): BrainException = when {
         BrainException("$provider's servers are having a moment, sir. Please try again shortly.", e)
     e is HttpError ->
         BrainException("$provider returned an error, sir: ${errorMessage(e.body).take(120)}", e)
+    e is UnknownHostException || e.cause is UnknownHostException ->
+        BrainException("I can't find $provider's servers, sir. If you use a VPN, an ad blocker, or Private DNS, it may be blocking them.", e)
+    e is SSLException || e.cause is SSLException ->
+        BrainException("The secure connection to $provider failed, sir. Please check the phone's date and time are set automatically.", e)
+    e is InterruptedIOException ->
+        BrainException("$provider took too long to answer, sir. Please try again.", e)
+    e is ConnectException ->
+        BrainException("I couldn't connect to $provider, sir. Something on this network may be blocking it.", e)
     e is IOException ->
-        BrainException("I can't reach the network right now, sir.", e)
+        BrainException("I couldn't reach $provider just now, sir.", e)
     else -> BrainException("Something went wrong on my end, sir.", e)
 }
 
